@@ -2,8 +2,7 @@
 #
 # demo.sh - run the Open-RMF fleet demo from the official Docker images.
 #
-# A thin wrapper around the commands from the demo guide; each subcommand is
-# one step, the docker commands are kept verbatim:
+# Each subcommand handles one step of the demo guide.
 #
 #   ./demo.sh run-server          # start the rmf-web API server (localhost:8000)
 #   ./demo.sh run-dashboard       # start the web dashboard (localhost:3000)
@@ -16,7 +15,10 @@
 
 set -euo pipefail
 
-IMAGE="${IMAGE:-ghcr.io/open-rmf/rmf/rmf_demos:kilted-rmf-latest}"
+IMAGE="${IMAGE:-ghcr.io/open-rmf/rmf/rmf_demos:jazzy-rmf-latest}"
+API_IMAGE="ghcr.io/open-rmf/rmf-web/api-server:jazzy-nightly"
+DASHBOARD_IMAGE="ghcr.io/open-rmf/rmf-web/demo-dashboard:jazzy-nightly"
+RMW_IMPLEMENTATION="${RMW_IMPLEMENTATION:-rmw_cyclonedds_cpp}"
 SCENES=(office airport_terminal hotel clinic campus)
 # dispatch_* entry points shipped in rmf_demos_tasks
 TASKS=(patrol delivery cart_delivery clean go_to_place teleop action loop dynamic_event json)
@@ -47,8 +49,9 @@ Every command also accepts -h/--help, e.g.: $(basename "$0") run --help
 
 Scenes: ${SCENES[*]}
 
-The simulation image can be overridden with the IMAGE environment variable
-(current: $IMAGE).
+The demo uses the official Open-RMF ROS 2 Jazzy images and Cyclone DDS.
+Set IMAGE to override the simulation image (current: $IMAGE).
+Set RMW_IMPLEMENTATION consistently for run-server and run to change middleware.
 EOF
 }
 
@@ -61,7 +64,7 @@ help_run_server() {
   cat <<EOF
 Usage: $(basename "$0") run-server
 
-Starts the rmf-web API server (ghcr.io/open-rmf/rmf-web/api-server:kilted-nightly)
+Starts the rmf-web API server ($API_IMAGE)
 as a detached container named 'rmf_api_server' on the host network. The fleet
 adapters stream robot and task state into it; it serves the REST/WebSocket API
 on localhost:8000 (Swagger UI at localhost:8000/docs). Takes no arguments.
@@ -72,7 +75,7 @@ help_run_dashboard() {
   cat <<EOF
 Usage: $(basename "$0") run-dashboard
 
-Starts the rmf-web dashboard (ghcr.io/open-rmf/rmf-web/demo-dashboard:latest)
+Starts the rmf-web dashboard ($DASHBOARD_IMAGE)
 as a detached container named 'rmf_dashboard' serving the web UI on
 localhost:3000. Start the API server first ($(basename "$0") run-server).
 Takes no arguments.
@@ -92,9 +95,9 @@ help_download() {
   cat <<EOF
 Usage: $(basename "$0") download [scene]
 
-Pre-downloads the scene's Gazebo (Fuel) models into the Docker volume
-'rmf_gz_models_<scene>' so the simulation starts fast. Already-cached models
-are skipped, so re-running is cheap. Done once per scene.
+Downloads the scene's Gazebo Fuel models into 'rmf_gz_models_<scene>'.
+Run once per scene, including after switching to Jazzy. Existing downloads
+are reused when creating the model links Gazebo needs.
 
 Available scenes (default: office):
 $(printf '  %s\n' "${SCENES[@]}")
@@ -169,8 +172,8 @@ cmd_run_server() {
   docker run -d --network host -it --rm \
     --name rmf_api_server \
     -e ROS_DOMAIN_ID=0 \
-    -e RMW_IMPLEMENTATION=rmw_fastrtps_cpp \
-    ghcr.io/open-rmf/rmf-web/api-server:kilted-nightly
+    -e RMW_IMPLEMENTATION="$RMW_IMPLEMENTATION" \
+    "$API_IMAGE"
 }
 
 cmd_run_dashboard() {
@@ -178,7 +181,7 @@ cmd_run_dashboard() {
   log "Starting the dashboard on localhost:3000"
   docker run -d --network host -it --rm \
     --name rmf_dashboard \
-    ghcr.io/open-rmf/rmf-web/demo-dashboard:latest
+    "$DASHBOARD_IMAGE"
 }
 
 cmd_check() {
@@ -205,22 +208,77 @@ cmd_download() {
   VOLUME=rmf_gz_models_$SCENE
 
   log "Pre-downloading Gazebo models for '$SCENE' into volume '$VOLUME'"
-  docker run --rm -v $VOLUME:/root/.gz \
-      -e WORLD="/rmf_demos_ws/install/rmf_demos_maps/share/rmf_demos_maps/maps/${SCENE}/${SCENE}.world" \
-      $IMAGE bash -c '
-        grep -ohE "https://fuel\.gazebosim\.org/[^<]+" "${WORLD}" | sort -u |
-        while read -r uri; do
-          cached="/root/.gz/fuel/$(echo "${uri#https://}" | sed "s|/1.0/|/|" | tr "[:upper:]" "[:lower:]")"
-          if [ -d "${cached}" ] && [ -n "$(ls -A "${cached}")" ]; then
-            echo "cached: ${uri}"
-          else
-            echo "==> downloading ${uri}"
-            gz fuel download -u "${uri}"
-          fi
-        done
-      '
-  log "Docker volumes with rmf_demos assets:"  
-  docker volume ls | grep rmf_gz # should show rmf_gz_models_<scene>
+  # Use the image's ROS packages and Fuel client. Jazzy worlds refer to
+  # model://Name, while the building YAML retains the Fuel owner.
+  docker run --rm -i -v "$VOLUME:/root/.gz" "$IMAGE" python3 - "$SCENE" <<'PY'
+from pathlib import Path
+import subprocess
+import sys
+from urllib.parse import unquote
+import xml.etree.ElementTree as ET
+
+from ament_index_python.packages import get_package_share_directory
+import yaml
+
+
+def latest_version(directory):
+    versions = (p.parent for p in directory.glob("*/model.config")
+                if p.parent.name.isdigit() and p.stat().st_size)
+    return max(versions, key=lambda p: int(p.name), default=None)
+
+
+scene = sys.argv[1]
+maps = Path(get_package_share_directory("rmf_demos_maps"))
+assets = Path(get_package_share_directory("rmf_demos_assets")) / "models"
+world = maps / "maps" / scene
+building = yaml.safe_load((maps / scene / f"{scene}.building.yaml").read_text())
+owners = {}
+for level in building["levels"].values():
+    for model in level.get("models", []):
+        owner, sep, name = model["model_name"].partition("/")
+        if sep:
+            owners[name] = owner
+
+cache = Path.home() / ".gz"
+links = cache / "rmf-models"
+links.mkdir(exist_ok=True)
+fuel = "https://fuel.gazebosim.org/1.0/"
+tree = ET.parse(world / f"{scene}.world")
+for uri in sorted({node.text.strip() for node in tree.iter("uri") if node.text}):
+    if uri.startswith("model://"):
+        name = uri.removeprefix("model://")
+        if (assets / name).is_dir() or (world / "models" / name).is_dir():
+            continue
+        if name not in owners:
+            sys.exit(f"No Fuel owner for {uri} in {scene}.building.yaml")
+        owner = owners[name]
+    elif uri.startswith(fuel):
+        # Some image versions embed full Fuel URLs in the world.
+        owner, name = map(unquote, uri.removeprefix(fuel).split("/models/", 1))
+    else:
+        continue
+
+    if any("/" in part or part in ("", ".", "..") for part in (owner, name)):
+        sys.exit(f"Invalid Fuel model reference: {uri}")
+    # Pass spaces literally in one argument so Fuel reuses existing caches.
+    path = f"{owner}/models/{name}"
+    versions = cache / "fuel" / "fuel.gazebosim.org" / path.lower()
+    version = latest_version(versions)
+    if version is None:
+        print(f"==> downloading {fuel}{path}", flush=True)
+        subprocess.run(["gz", "fuel", "download", "-u", fuel + path], check=True)
+        version = latest_version(versions)
+        if version is None:
+            sys.exit(f"Missing model.config after downloading {fuel}{path}")
+    else:
+        print(f"cached: {fuel}{path}")
+
+    # Gazebo expects the original case and spaces, Fuel uses versioned paths.
+    link = links / name
+    if link.is_symlink():
+        link.unlink()
+    link.symlink_to(Path("..") / version.relative_to(cache))
+PY
 }
 
 cmd_run() {
@@ -240,14 +298,15 @@ cmd_run() {
       --device /dev/kfd \
       --device /dev/dri \
       --group-add video \
-      --group-add $(getent group render | cut -d: -f3) \
-      -e DISPLAY=$DISPLAY \
+      --group-add "$(getent group render | cut -d: -f3)" \
+      -e DISPLAY="$DISPLAY" \
       -e QT_X11_NO_MITSHM=1 \
+      -e GZ_SIM_RESOURCE_PATH=/root/.gz/rmf-models \
       -e ROS_DOMAIN_ID=0 \
-      -e RMW_IMPLEMENTATION=rmw_fastrtps_cpp \
+      -e RMW_IMPLEMENTATION="$RMW_IMPLEMENTATION" \
       -v /tmp/.X11-unix:/tmp/.X11-unix:ro \
-      -v rmf_gz_models_$SCENE:/root/.gz \
-      $IMAGE \
+      -v "rmf_gz_models_$SCENE:/root/.gz" \
+      "$IMAGE" \
       bash -c "ros2 launch rmf_demos_gz ${SCENE}.launch.xml headless:=0 server_uri:=\"ws://localhost:8000/_internal\""
 }
 
@@ -264,17 +323,14 @@ cmd_task() {
   [ "$has_sim_time" = 1 ] || args+=(--use_sim_time)
 
   log "Dispatching: ros2 run rmf_demos_tasks $name ${args[*]}"
-  docker exec -it rmf_demos bash -c \
-    "source /opt/ros/kilted/setup.bash && source /rmf_demos_ws/install/setup.bash &&
-     ros2 run rmf_demos_tasks $name ${args[*]}"
+  docker exec -it rmf_demos /ros_entrypoint.sh ros2 run rmf_demos_tasks "$name" "${args[@]}"
 }
 
 cmd_shell() {
   wants_help "$@" && { help_shell; return 0; }
   [ -n "$(docker ps -q -f 'name=^rmf_demos$')" ] || die "the 'rmf_demos' simulation container is not running (start it with: $(basename "$0") run)"
 
-  docker exec -it rmf_demos bash -c \
-    'source /opt/ros/kilted/setup.bash && source /rmf_demos_ws/install/setup.bash && exec bash'
+  docker exec -it rmf_demos /ros_entrypoint.sh bash
 }
 
 cmd_stop() {
