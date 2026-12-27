@@ -20,7 +20,7 @@ These demos were built and tested on
 
 * [Ubuntu 24.04 LTS](https://releases.ubuntu.com/24.04/)
 
-* [ROS 2 - Kilted](https://docs.ros.org/en/jazzy/Releases/Release-Kilted-Kaiju.html)
+* [ROS 2 - Kilted](https://docs.ros.org/en/kilted/Releases/Release-Kilted-Kaiju.html)
 
 * [Gazebo Ionic](https://gazebosim.org/docs/ionic)
 > Note: The `main` branches of the core RMF libraries are fully supported on ROS 2 Humble, Iron, and Jazzy as well, but you will need to use the distro-specific branches for `rmf_traffic_editor` and `rmf_simulation`.
@@ -47,19 +47,19 @@ docker run \
   --network host -it --rm \
   -e ROS_DOMAIN_ID=<ROS_DOMAIN_ID> \
   -e RMW_IMPLEMENTATION=<RMW_IMPLEMENTATION> \
-  ghcr.io/open-rmf/rmf-web/api-server:jazzy-nightly
+  ghcr.io/open-rmf/rmf-web/api-server:kilted-nightly
 
 # Use the appropriate tag for different ROS 2 distributions
 ```
 
-> Note: The API server is also configurable by mounting the configuration file and setting the environment variable `RMF_API_SERVER_CONFIG`. In the default configuration, the API serer will use an internal non-persistent database.
+> Note: The API server is also configurable by mounting the configuration file and setting the environment variable `RMF_API_SERVER_CONFIG`. In the default configuration, the API server will use an internal non-persistent database.
 
 Start the frontend dashboard via `docker` with host network access, using the default configuration. The dashboard will be accessible at `localhost:3000` by default.
 
 ```bash
 docker run \
   --network host -it --rm \
-  ghcr.io/open-rmf/rmf-web/demo-dashboard:jazzy-nightly
+  ghcr.io/open-rmf/rmf-web/demo-dashboard:kilted-nightly
 
 # Use the appropriate tag for different ROS 2 distributions
 ```
@@ -81,6 +81,7 @@ By specifying `server_uri`, the fleetadapter will update `rmf-web` `api-server` 
 * [Airport Terminal World](#Airport-Terminal-World)
 * [Clinic World](#Clinic-World)
 * [Campus World](#Campus-World)
+* [Chart Lab World](#Chart-Lab-World)
 * [Manufacturing & Logistics World](#Manufacturing-&-Logistics-World)
 
 ---
@@ -98,9 +99,6 @@ To launch the world and the schedule visualizer,
 
 ```bash
 source ~/rmf_ws/install/setup.bash
-ros2 launch rmf_demos_gz hotel.launch.xml
-
-# Or, run with ignition simulator
 ros2 launch rmf_demos_gz hotel.launch.xml
 ```
 
@@ -121,9 +119,6 @@ An indoor office environment for robots to navigate around. It includes a bevera
 
 ```bash
 source ~/rmf_demos_ws/install/setup.bash
-ros2 launch rmf_demos_gz office.launch.xml
-
-# Or, run with ignition simulator
 ros2 launch rmf_demos_gz office.launch.xml
 ```
 
@@ -253,6 +248,50 @@ The json messages for the first robot can be echoed using the following example 
 
 ```bash
 mosquitto_sub -t /robot/status/00000000-0000-0000-0000-000000000001
+```
+
+---
+### Chart Lab World
+
+This world demonstrates zone-based navigation and coordination using the GoToZone capability and reservation node. Multiple robots across two fleets (`tinyRobot` and `deliveryRobot`) navigate between waiting points and consultation zones. The map defines a single zone, `consultation`, with wait points `wait_1`, `wait_2`, and `wait_3` belonging to groups `A`, `B`, and `C`.
+
+![](../media/chart_lab.png)
+
+#### Demo Scenario
+To launch the world and schedule visualizer in Gazebo simulation:
+
+```bash
+source ~/rmf_ws/install/setup.bash
+ros2 launch rmf_demos_gz chart_lab.launch.xml
+```
+
+To run in headless mode (without Gazebo GUI):
+
+```bash
+ros2 launch rmf_demos_gz chart_lab.launch.xml headless:=true
+```
+
+You can submit zone dispatch tasks via CLI:
+
+```bash
+# Dispatch tinyBot_1 to consultation zone
+ros2 run rmf_demos_tasks dispatch_zone -z consultation -F tinyRobot -R tinyBot_1 --use_sim_time
+
+# Dispatch deliveryBot_1 to consultation zone
+ros2 run rmf_demos_tasks dispatch_zone -z consultation -F deliveryRobot -R deliveryBot_1 --use_sim_time
+```
+
+Or execute the included scenario launch files:
+
+```bash
+# Dispatch tinybots to consultation zone
+ros2 launch rmf_demos tinybots_to_zone.launch.xml
+
+# Dispatch tinybots to specific consultation wait points (uses dispatch_go_to_place, bypassing zone allocation)
+ros2 launch rmf_demos tinybots_go_to_consultation_points.launch.xml
+
+# Dispatch all tinybots and deliverybots to consultation zone
+ros2 launch rmf_demos flood_zone.launch.xml
 ```
 
 ---
