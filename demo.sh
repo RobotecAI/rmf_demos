@@ -17,6 +17,7 @@
 set -euo pipefail
 
 IMAGE="${IMAGE:-ghcr.io/open-rmf/rmf/rmf_demos:kilted-rmf-latest}"
+RMW_IMPLEMENTATION="${RMW_IMPLEMENTATION:-rmw_cyclonedds_cpp}"
 SCENES=(office airport_terminal hotel clinic campus)
 # dispatch_* entry points shipped in rmf_demos_tasks
 TASKS=(patrol delivery cart_delivery clean go_to_place teleop action loop dynamic_event json)
@@ -169,7 +170,7 @@ cmd_run_server() {
   docker run -d --network host -it --rm \
     --name rmf_api_server \
     -e ROS_DOMAIN_ID=0 \
-    -e RMW_IMPLEMENTATION=rmw_fastrtps_cpp \
+    -e RMW_IMPLEMENTATION="$RMW_IMPLEMENTATION" \
     ghcr.io/open-rmf/rmf-web/api-server:kilted-nightly
 }
 
@@ -244,7 +245,7 @@ cmd_run() {
       -e DISPLAY=$DISPLAY \
       -e QT_X11_NO_MITSHM=1 \
       -e ROS_DOMAIN_ID=0 \
-      -e RMW_IMPLEMENTATION=rmw_fastrtps_cpp \
+      -e RMW_IMPLEMENTATION="$RMW_IMPLEMENTATION" \
       -v /tmp/.X11-unix:/tmp/.X11-unix:ro \
       -v rmf_gz_models_$SCENE:/root/.gz \
       $IMAGE \
